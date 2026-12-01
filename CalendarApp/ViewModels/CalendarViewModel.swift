@@ -26,12 +26,15 @@ final class CalendarViewModel {
     var accessState: EventKitService.AccessState = .notDetermined
     var loadState: LoadState = .idle
     var lastErrorMessage: String?
+    var lastErrorRequiresGoogleSignIn = false
     var selectedProvider: ProviderSelection = .none
     var googleAuthState: GoogleCalendarService.AuthState = .signedOut
     var settings: CalendarAppSettings
     var isICloudSyncInProgress = false
     var isGoogleSyncInProgress = false
     var isInitialLoadComplete = false
+    /// Set when a saved Google session stops working; the root view presents sign-in.
+    var isGoogleReauthRequired = false
 
     private let baseCalendar: Calendar
     private var calendar: Calendar
@@ -80,6 +83,11 @@ final class CalendarViewModel {
         }
         accessState = eventKitService.currentAccessState()
         googleAuthState = googleCalendarService.authState
+        googleCalendarService.onSessionExpired = { [weak self] in
+            guard let self else { return }
+            googleAuthState = googleCalendarService.authState
+            isGoogleReauthRequired = true
+        }
     }
 
     var hasConnectedCalendars: Bool {
@@ -211,6 +219,12 @@ final class CalendarViewModel {
         await googleCalendarService.restorePreviousSignInIfPossible()
         googleAuthState = googleCalendarService.authState
 
+        // Cached Google calendars but no usable session: the sign-in was lost
+        // since the last run, so ask for it again instead of failing later.
+        if !googleAuthState.isSignedIn && calendarSources.contains(where: { $0.provider == .google }) {
+            isGoogleReauthRequired = true
+        }
+
         if googleAuthState.isSignedIn || (settings.isICloudSyncEnabled && accessState == .granted) {
             if googleAuthState.isSignedIn {
                 selectedProvider = .google
@@ -251,7 +265,7 @@ final class CalendarViewModel {
                 loadState = .loaded
             }
         } catch {
-            lastErrorMessage = error.localizedDescription
+            recordError(error)
             loadState = .failed(error.localizedDescription)
         }
     }
@@ -262,6 +276,11 @@ final class CalendarViewModel {
 
     func selectProvider(_ provider: ProviderSelection) {
         selectedProvider = provider
+    }
+
+    private func recordError(_ error: Error) {
+        lastErrorMessage = error.localizedDescription
+        lastErrorRequiresGoogleSignIn = GoogleCalendarService.isSignInRequired(error)
     }
 
     func connectGoogle(presentingViewController: UIViewController) async {
@@ -275,10 +294,12 @@ final class CalendarViewModel {
 
         do {
             googleAuthState = try await googleCalendarService.signIn(presentingViewController: presentingViewController)
+            isGoogleReauthRequired = false
+            lastErrorRequiresGoogleSignIn = false
             await reloadGoogleCalendarsAndEvents()
         } catch {
             googleAuthState = googleCalendarService.authState
-            lastErrorMessage = error.localizedDescription
+            recordError(error)
             loadState = .failed(error.localizedDescription)
         }
     }
@@ -470,7 +491,7 @@ final class CalendarViewModel {
             }
             return true
         } catch {
-            lastErrorMessage = error.localizedDescription
+            recordError(error)
             loadState = .failed(error.localizedDescription)
             return false
         }
@@ -513,7 +534,7 @@ final class CalendarViewModel {
             }
             return true
         } catch {
-            lastErrorMessage = error.localizedDescription
+            recordError(error)
             loadState = .failed(error.localizedDescription)
             return false
         }
@@ -612,7 +633,7 @@ final class CalendarViewModel {
             }
             return true
         } catch {
-            lastErrorMessage = error.localizedDescription
+            recordError(error)
             loadState = .failed(error.localizedDescription)
             return false
         }
@@ -663,7 +684,7 @@ final class CalendarViewModel {
             }
             return true
         } catch {
-            lastErrorMessage = error.localizedDescription
+            recordError(error)
             loadState = .failed(error.localizedDescription)
             return false
         }
@@ -683,7 +704,7 @@ final class CalendarViewModel {
             }
             return true
         } catch {
-            lastErrorMessage = error.localizedDescription
+            recordError(error)
             loadState = .failed(error.localizedDescription)
             return false
         }
@@ -733,7 +754,7 @@ final class CalendarViewModel {
                 finalizeDeletedEvent(cachedEvent)
                 return true
             }
-            lastErrorMessage = error.localizedDescription
+            recordError(error)
             loadState = .failed(error.localizedDescription)
             return false
         }
@@ -978,7 +999,7 @@ final class CalendarViewModel {
             loadState = .loaded
         } catch {
             googleAuthState = googleCalendarService.authState
-            lastErrorMessage = error.localizedDescription
+            recordError(error)
             loadState = hasExistingGoogleData ? .loaded : .failed(error.localizedDescription)
         }
     }

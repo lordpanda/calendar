@@ -58,9 +58,13 @@ struct CalendarRootView: View {
             }
             .onChange(of: scenePhase) { _, phase in
                 guard phase == .active else { return }
+                if presentGoogleReauthIfNeeded() { return }
                 Task {
                     await viewModel.refreshAfterReturningToForeground()
                 }
+            }
+            .onChange(of: viewModel.isGoogleReauthRequired) { _, _ in
+                presentGoogleReauthIfNeeded()
             }
             .onReceive(NotificationCenter.default.publisher(for: .googleSignInCallbackHandled)) { _ in
                 // Google Sign-In normally resumes the awaiting signIn call itself.
@@ -110,6 +114,29 @@ struct CalendarRootView: View {
         guard let controller = topViewController() else { return }
         Task {
             await viewModel.connectGoogle(presentingViewController: controller)
+        }
+    }
+
+    /// Opens Google sign-in right away when the saved session expired, instead of
+    /// leaving the user with a "No signed-in Google user" error.
+    @discardableResult
+    private func presentGoogleReauthIfNeeded() -> Bool {
+        // The event editor offers a Sign In button in its error alert instead;
+        // presenting over that alert would fail.
+        guard viewModel.isGoogleReauthRequired,
+              !viewModel.googleAuthState.isSignedIn,
+              eventEditorContext == nil,
+              scenePhase == .active,
+              topViewController() != nil else { return false }
+        viewModel.isGoogleReauthRequired = false
+        connectGoogle()
+        return true
+    }
+
+    private func signInAfterAlertDismisses() {
+        // Let the alert finish dismissing so the sign-in sheet has a stable presenter.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            connectGoogle()
         }
     }
 
@@ -196,7 +223,9 @@ struct CalendarRootView: View {
                     }
                 },
                 onClose: { eventEditorContext = nil },
-                errorMessage: { viewModel.lastErrorMessage }
+                errorMessage: { viewModel.lastErrorMessage },
+                errorRequiresGoogleSignIn: { viewModel.lastErrorRequiresGoogleSignIn },
+                onSignInToGoogle: signInAfterAlertDismisses
             )
         case .edit(let event):
             EventEditView(
@@ -247,7 +276,9 @@ struct CalendarRootView: View {
                     await viewModel.setTaskCompletion(eventID: event.id, calendarID: event.calendarID, isCompleted: !event.isCompleted)
                 } : nil,
                 onClose: { eventEditorContext = nil },
-                errorMessage: { viewModel.lastErrorMessage }
+                errorMessage: { viewModel.lastErrorMessage },
+                errorRequiresGoogleSignIn: { viewModel.lastErrorRequiresGoogleSignIn },
+                onSignInToGoogle: signInAfterAlertDismisses
             )
         }
     }

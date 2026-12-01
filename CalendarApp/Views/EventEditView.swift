@@ -11,6 +11,8 @@ struct EventEditView: View {
     let onToggleTaskCompletion: (() async -> Bool)?
     let onClose: (() -> Void)?
     let errorMessage: (() -> String?)?
+    let errorRequiresGoogleSignIn: (() -> Bool)?
+    let onSignInToGoogle: (() -> Void)?
     private let editsRecurringEvent: Bool
 
     @Environment(\.dismiss) private var dismiss
@@ -27,6 +29,7 @@ struct EventEditView: View {
     @State private var isCustomRepeatPresented = false
     @State private var isDetailsExpanded = false
     @State private var presentedErrorMessage: String?
+    @State private var presentedErrorNeedsSignIn = false
     @FocusState private var focusedField: FocusField?
 
     init(
@@ -39,7 +42,9 @@ struct EventEditView: View {
         onDelete: ((RecurringEventDeleteScope) async -> Bool)? = nil,
         onToggleTaskCompletion: (() async -> Bool)? = nil,
         onClose: (() -> Void)? = nil,
-        errorMessage: (() -> String?)? = nil
+        errorMessage: (() -> String?)? = nil,
+        errorRequiresGoogleSignIn: (() -> Bool)? = nil,
+        onSignInToGoogle: (() -> Void)? = nil
     ) {
         self.mode = mode
         self.calendars = calendars
@@ -48,6 +53,8 @@ struct EventEditView: View {
         self.onToggleTaskCompletion = onToggleTaskCompletion
         self.onClose = onClose
         self.errorMessage = errorMessage
+        self.errorRequiresGoogleSignIn = errorRequiresGoogleSignIn
+        self.onSignInToGoogle = onSignInToGoogle
         self.editsRecurringEvent = existingEvent?.isRecurring == true
         _itemKind = State(initialValue: existingEvent?.kind ?? .event)
 
@@ -180,7 +187,14 @@ struct EventEditView: View {
                     set: { if !$0 { presentedErrorMessage = nil } }
                 ),
                 actions: {
-                    Button(L.tr("OK", language: language), role: .cancel) {}
+                    if presentedErrorNeedsSignIn, let onSignInToGoogle {
+                        Button(L.tr("Sign In", language: language)) {
+                            onSignInToGoogle()
+                        }
+                        Button(L.tr("Cancel", language: language), role: .cancel) {}
+                    } else {
+                        Button(L.tr("OK", language: language), role: .cancel) {}
+                    }
                 },
                 message: {
                     Text(presentedErrorMessage ?? L.tr("Please try again.", language: language))
@@ -706,6 +720,7 @@ struct EventEditView: View {
                 isSaving = false
                 pendingRecurringAction = nil
                 if !saved {
+                    presentedErrorNeedsSignIn = errorRequiresGoogleSignIn?() ?? false
                     presentedErrorMessage = errorMessage?() ?? L.tr("Please try again.", language: language)
                 }
             }
@@ -728,6 +743,7 @@ struct EventEditView: View {
                 isSaving = false
                 pendingRecurringAction = nil
                 if !deleted {
+                    presentedErrorNeedsSignIn = errorRequiresGoogleSignIn?() ?? false
                     presentedErrorMessage = errorMessage?() ?? L.tr("Please try again.", language: language)
                 }
             }

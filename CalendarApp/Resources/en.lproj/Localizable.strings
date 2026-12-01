@@ -98,7 +98,7 @@
 "No EventKit calendars were returned on this device." = "No Apple calendars or reminders were returned on this device.";
 "No invitees" = "No invitees";
 "No local calendars are currently available." = "No Apple calendars or reminders are currently available on this device.";
-"No signed-in Google user." = "No signed-in Google user.";
+"No signed-in Google user." = "Your Google sign-in has expired. Please sign in again.";
 "No visible writable calendar" = "No visible writable calendar";
 "No writable calendars" = "No writable calendars";
 "None" = "None";
@@ -212,3 +212,4 @@
 "Brick" = "Brick";
 "Cancel" = "Cancel";
 "Each" = "Each";
+"Sign In" = "Sign In";

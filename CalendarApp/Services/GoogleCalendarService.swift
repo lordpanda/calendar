@@ -1,6 +1,9 @@
 import Foundation
 import GoogleSignIn
+import OSLog
 import UIKit
+
+private let authLogger = Logger(subsystem: "GoogleCalendarService", category: "auth")
 
 @MainActor
 final class GoogleCalendarService {
@@ -14,6 +17,10 @@ final class GoogleCalendarService {
     private let calendarEventsScope = "https://www.googleapis.com/auth/calendar.events"
     private let tasksScope = "https://www.googleapis.com/auth/tasks"
     private let googleTaskListIDPrefix = "google-tasks:"
+
+    /// Called after a previously working Google session was rejected and cleared,
+    /// so the UI can ask the user to sign in again.
+    var onSessionExpired: (() -> Void)?
 
     var authState: AuthState {
         configureSignInIfPossible()
@@ -36,11 +43,12 @@ final class GoogleCalendarService {
     func restorePreviousSignInIfPossible() async {
         configureSignInIfPossible()
         guard clientID != nil, hasCallbackURLScheme else { return }
+        // An in-memory user is already restored; token refresh happens lazily per request.
+        guard GIDSignIn.sharedInstance.currentUser == nil else { return }
         do {
             _ = try await GIDSignIn.sharedInstance.restorePreviousSignIn()
         } catch {
-            // Clear any stale local session so the next interactive sign-in starts cleanly.
-            GIDSignIn.sharedInstance.signOut()
+            handleAuthFailure(error, context: "restorePreviousSignIn")
         }
     }
 
@@ -91,28 +99,19 @@ final class GoogleCalendarService {
             do {
                 return try await currentUser.refreshTokensIfNeeded()
             } catch {
-                GIDSignIn.sharedInstance.signOut()
+                throw handleAuthFailure(error, context: "refreshTokensIfNeeded", requestExpectsSession: true)
             }
         }
 
         guard clientID != nil, hasCallbackURLScheme else {
-            throw NSError(
-                domain: "GoogleCalendarService",
-                code: 2,
-                userInfo: [NSLocalizedDescriptionKey: L.tr("No signed-in Google user.", language: .system)]
-            )
+            throw noSignedInUserError(underlying: nil)
         }
 
         do {
             let restoredUser = try await GIDSignIn.sharedInstance.restorePreviousSignIn()
             return try await restoredUser.refreshTokensIfNeeded()
         } catch {
-            GIDSignIn.sharedInstance.signOut()
-            throw NSError(
-                domain: "GoogleCalendarService",
-                code: 2,
-                userInfo: [NSLocalizedDescriptionKey: L.tr("No signed-in Google user.", language: .system)]
-            )
+            throw handleAuthFailure(error, context: "restoreForRequest", requestExpectsSession: true)
         }
     }
 
@@ -122,8 +121,77 @@ final class GoogleCalendarService {
         do {
             _ = try await currentUser.refreshTokensIfNeeded()
         } catch {
-            GIDSignIn.sharedInstance.signOut()
+            // An interactive sign-in follows immediately, so don't prompt again.
+            handleAuthFailure(error, context: "discardStaleSession", notifiesExpiry: false)
         }
+    }
+
+    /// Signs out only when Google says the saved credentials are no longer usable
+    /// (refresh token revoked/expired, or nothing in the keychain). Transient
+    /// failures such as being offline keep the session so the next attempt can succeed.
+    @discardableResult
+    private func handleAuthFailure(
+        _ error: Error,
+        context: String,
+        notifiesExpiry: Bool = true,
+        requestExpectsSession: Bool = false
+    ) -> Error {
+        let nsError = error as NSError
+        let terminal = Self.isTerminalAuthError(nsError)
+        // "Nothing in the keychain" at launch on a fresh install is not an expiry.
+        // It is when an API call needed the session, the in-memory user was lost,
+        // or Google rejected the refresh token.
+        let hadSession = requestExpectsSession
+            || GIDSignIn.sharedInstance.currentUser != nil
+            || Self.isTokenEndpointRejection(nsError)
+        authLogger.error("\(context, privacy: .public) failed: \(nsError.domain, privacy: .public) code=\(nsError.code, privacy: .public) terminal=\(terminal, privacy: .public) \(nsError.localizedDescription, privacy: .public)")
+
+        guard terminal else { return error }
+        GIDSignIn.sharedInstance.signOut()
+        if hadSession && notifiesExpiry {
+            onSessionExpired?()
+        }
+        return noSignedInUserError(underlying: nsError)
+    }
+
+    private static func isTokenEndpointRejection(_ error: NSError) -> Bool {
+        if error.domain == "org.openid.appauth.oauth_token" { return true }
+        if let underlying = error.userInfo[NSUnderlyingErrorKey] as? NSError {
+            return isTokenEndpointRejection(underlying)
+        }
+        return false
+    }
+
+    private static func isTerminalAuthError(_ error: NSError) -> Bool {
+        switch (error.domain, error.code) {
+        case (GIDSignInError.errorDomain, GIDSignInError.Code.hasNoAuthInKeychain.rawValue):
+            return true
+        case ("org.openid.appauth.oauth_token", _):
+            // OIDOAuthTokenErrorDomain: the token endpoint rejected the refresh token
+            // (e.g. invalid_grant after revocation or expiry).
+            return true
+        default:
+            if let underlying = error.userInfo[NSUnderlyingErrorKey] as? NSError {
+                return isTerminalAuthError(underlying)
+            }
+            return false
+        }
+    }
+
+    /// True when the error means the user has to sign in to Google again.
+    static func isSignInRequired(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        return nsError.domain == "GoogleCalendarService" && nsError.code == 2
+    }
+
+    private func noSignedInUserError(underlying: NSError?) -> NSError {
+        var userInfo: [String: Any] = [
+            NSLocalizedDescriptionKey: L.tr("No signed-in Google user.", language: .system)
+        ]
+        if let underlying {
+            userInfo[NSUnderlyingErrorKey] = underlying
+        }
+        return NSError(domain: "GoogleCalendarService", code: 2, userInfo: userInfo)
     }
 
     func fetchCalendars() async throws -> [CalendarSource] {
@@ -564,8 +632,7 @@ final class GoogleCalendarService {
         method: String = "GET",
         body: Data? = nil
     ) async throws -> Data {
-        let currentUser = try await signedInUser()
-        let user = try await currentUser.refreshTokensIfNeeded()
+        let user = try await signedInUser()
 
         var components = URLComponents(string: "\(baseURLString)\(path)")!
         components.queryItems = queryItems
