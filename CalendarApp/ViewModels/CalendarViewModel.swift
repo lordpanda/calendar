@@ -497,6 +497,107 @@ final class CalendarViewModel {
         }
     }
 
+    /// Saves an edit that also changes the event's calendar, when at least one side is Google.
+    /// Google needs the update sent to the event's current calendar followed by a `move`;
+    /// single recurring instances and cross-provider moves are recreated in the destination instead.
+    private func moveEvent(
+        eventID: String,
+        fromCalendarID: String,
+        title: String,
+        startDate: Date,
+        endDate: Date,
+        isAllDay: Bool,
+        calendarID: String,
+        location: String?,
+        notes: String?,
+        repeatOption: EventRepeatOption,
+        invitees: [String],
+        attachmentURL: String?,
+        alertOption: EventAlertOption,
+        visibility: EventVisibilityOption,
+        availability: EventAvailabilityOption,
+        recurringEventID: String?,
+        editScope: RecurringEventEditScope
+    ) async -> Bool {
+        let isSingleInstance = recurringEventID != nil && editScope == .thisEvent
+        if sourceIsGoogle(fromCalendarID), sourceIsGoogle(calendarID), !isSingleInstance {
+            do {
+                try await googleCalendarService.updateEvent(
+                    eventID: eventID,
+                    title: title,
+                    startDate: startDate,
+                    endDate: endDate,
+                    isAllDay: isAllDay,
+                    calendarID: fromCalendarID,
+                    location: location,
+                    notes: notes,
+                    repeatOption: repeatOption,
+                    invitees: invitees,
+                    attachmentURL: attachmentURL,
+                    alertOption: alertOption,
+                    visibility: visibility,
+                    availability: availability,
+                    recurringEventID: recurringEventID,
+                    editScope: editScope
+                )
+                try await googleCalendarService.moveEvent(
+                    eventID: editScope == .futureEvents ? (recurringEventID ?? eventID) : eventID,
+                    fromCalendarID: fromCalendarID,
+                    toCalendarID: calendarID
+                )
+                updateCachedEvent(
+                    eventID: eventID,
+                    title: title,
+                    startDate: startDate,
+                    endDate: endDate,
+                    isAllDay: isAllDay,
+                    calendarID: calendarID,
+                    location: location,
+                    notes: notes,
+                    repeatOption: repeatOption,
+                    invitees: invitees,
+                    attachmentURL: attachmentURL,
+                    alertOption: alertOption,
+                    visibility: visibility,
+                    availability: availability
+                )
+                scheduleVisibleIntervalReload()
+                return true
+            } catch {
+                recordError(error)
+                loadState = .failed(error.localizedDescription)
+                return false
+            }
+        }
+
+        let originalEvent = events.first(where: { $0.id == eventID })
+        guard await createEvent(
+            title: title,
+            startDate: startDate,
+            endDate: endDate,
+            isAllDay: isAllDay,
+            calendarID: calendarID,
+            location: location,
+            notes: notes,
+            repeatOption: repeatOption,
+            invitees: invitees,
+            attachmentURL: attachmentURL,
+            alertOption: alertOption,
+            visibility: visibility,
+            availability: availability
+        ) else {
+            return false
+        }
+
+        return await deleteEvent(
+            eventID: eventID,
+            calendarID: fromCalendarID,
+            recurringEventID: recurringEventID,
+            deleteScope: editScope == .futureEvents ? .allEvents : .thisEvent,
+            cachedEvent: originalEvent
+        )
+    }
+
     func createTask(
         title: String,
         dueDate: Date,
@@ -556,8 +657,33 @@ final class CalendarViewModel {
         visibility: EventVisibilityOption = .default,
         availability: EventAvailabilityOption = .busy,
         recurringEventID: String? = nil,
-        editScope: RecurringEventEditScope = .thisEvent
+        editScope: RecurringEventEditScope = .thisEvent,
+        originalCalendarID: String? = nil
     ) async -> Bool {
+        let sourceCalendarID = originalCalendarID ?? calendarID
+        if sourceCalendarID != calendarID,
+           sourceIsGoogle(sourceCalendarID) || sourceIsGoogle(calendarID) {
+            return await moveEvent(
+                eventID: eventID,
+                fromCalendarID: sourceCalendarID,
+                title: title,
+                startDate: startDate,
+                endDate: endDate,
+                isAllDay: isAllDay,
+                calendarID: calendarID,
+                location: location,
+                notes: notes,
+                repeatOption: repeatOption,
+                invitees: invitees,
+                attachmentURL: attachmentURL,
+                alertOption: alertOption,
+                visibility: visibility,
+                availability: availability,
+                recurringEventID: recurringEventID,
+                editScope: editScope
+            )
+        }
+
         do {
             if calendarSources.first(where: { $0.id == calendarID })?.provider == .google {
                 try await googleCalendarService.updateEvent(

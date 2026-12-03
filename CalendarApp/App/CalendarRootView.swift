@@ -259,7 +259,8 @@ struct CalendarRootView: View {
                             visibility: draft.visibility,
                             availability: draft.availability,
                             recurringEventID: event.recurringEventID,
-                            editScope: editScope
+                            editScope: editScope,
+                            originalCalendarID: event.calendarID
                         )
                     }
                 },

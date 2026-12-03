@@ -526,6 +526,14 @@ final class GoogleCalendarService {
         )
     }
 
+    func moveEvent(eventID: String, fromCalendarID: String, toCalendarID: String) async throws {
+        _ = try await authorizedRequest(
+            path: "/calendars/\(fromCalendarID.urlPathEncoded)/events/\(eventID.urlPathEncoded)/move",
+            queryItems: [URLQueryItem(name: "destination", value: toCalendarID)],
+            method: "POST"
+        )
+    }
+
     func deleteEvent(
         eventID: String,
         calendarID: String,
